@@ -1,0 +1,6 @@
+{
+  "name": "RP20 Pulse — Warehouse Productivity & Wave Analytics",
+  "description": "Liquid Glass warehouse productivity dashboard for RP20 Excel reports: hourly task completion, day/night shift tracking, operator matrix, category breakdown, and Wave No. analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
