@@ -1,0 +1,316 @@
+{
+  "entities": {
+    "UserWorkspace": {
+      "title": "UserWorkspace",
+      "description": "Authenticated user's persistent dashboard state, active filters, and Gantt view preferences.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the workspace owner."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the signed-in user."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Verified email address of the workspace owner (private, owner-only read)."
+        },
+        "filters": {
+          "type": "object",
+          "description": "Active dashboard filter state (dateKey, user, userSearch, taskDescription, categories, waveNo, shift)."
+        },
+        "pickingYearMonthOverride": {
+          "type": "object",
+          "description": "Optional manual Year/Month override for Picking calendar resolution."
+        },
+        "ganttSelectedCategories": {
+          "type": "array",
+          "description": "Multi-selected RP20 categories in Replenishment & Picking Gantt Timeline."
+        },
+        "ganttSelectedDateKey": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Selected date filter ('all' or YYYY-MM-DD) in Gantt Timeline."
+        },
+        "ganttStatusFilter": {
+          "type": "string",
+          "enum": ["all", "bottlenecks", "matched", "unmatched"],
+          "description": "Selected status filter in Gantt Timeline."
+        },
+        "activeSection": {
+          "type": "string",
+          "enum": ["overview", "charts", "matrix", "waves", "gantt", "categories"],
+          "description": "Currently focused dashboard section."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the workspace was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the latest real-time sync."
+        }
+      },
+      "required": [
+        "uid",
+        "filters",
+        "ganttSelectedCategories",
+        "ganttSelectedDateKey",
+        "ganttStatusFilter",
+        "activeSection",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RP20FileMeta": {
+      "title": "RP20FileMeta",
+      "description": "Metadata for an uploaded RP20 warehouse report Excel file.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Owner Firebase UID."
+        },
+        "fileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128,
+          "description": "Deterministic file identifier."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260,
+          "description": "Original filename."
+        },
+        "size": {
+          "type": "integer",
+          "description": "File size in bytes."
+        },
+        "totalRows": {
+          "type": "integer",
+          "description": "Total parsed rows in file."
+        },
+        "completeRows": {
+          "type": "integer",
+          "description": "Valid Complete task rows."
+        },
+        "skippedInvalidDate": {
+          "type": "integer",
+          "description": "Rows skipped due to invalid dates."
+        },
+        "uploadedAtMs": {
+          "type": "integer",
+          "description": "Client upload epoch milliseconds."
+        },
+        "chunkCount": {
+          "type": "integer",
+          "description": "Number of record chunk documents in chunks subcollection."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileId",
+        "name",
+        "size",
+        "totalRows",
+        "completeRows",
+        "skippedInvalidDate",
+        "uploadedAtMs",
+        "chunkCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RP20RecordChunk": {
+      "title": "RP20RecordChunk",
+      "description": "Bounded chunk (max 400 items) of parsed RP20 task records for a parent RP20 file.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string"
+        },
+        "fileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "records": {
+          "type": "array",
+          "description": "Up to 400 serialized RP20 records."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileId",
+        "chunkIndex",
+        "records",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PickingFileMeta": {
+      "title": "PickingFileMeta",
+      "description": "Metadata for an imported Picking Excel file (Sheets 1-31 / DATA date column / TASK cases).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string"
+        },
+        "fileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 260
+        },
+        "size": {
+          "type": "integer"
+        },
+        "sheetCount": {
+          "type": "integer"
+        },
+        "parsedSheets": {
+          "type": "array"
+        },
+        "waveCount": {
+          "type": "integer"
+        },
+        "totalCases": {
+          "type": "number"
+        },
+        "hasDataDateCol": {
+          "type": "boolean"
+        },
+        "detectedDates": {
+          "type": "array"
+        },
+        "detectedYear": {
+          "type": "integer"
+        },
+        "detectedMonth": {
+          "type": "integer"
+        },
+        "uploadedAtMs": {
+          "type": "integer"
+        },
+        "chunkCount": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileId",
+        "name",
+        "size",
+        "sheetCount",
+        "parsedSheets",
+        "waveCount",
+        "totalCases",
+        "hasDataDateCol",
+        "detectedDates",
+        "uploadedAtMs",
+        "chunkCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PickingEntryChunk": {
+      "title": "PickingEntryChunk",
+      "description": "Bounded chunk (max 400 items) of raw Picking wave entries for a parent Picking file.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string"
+        },
+        "fileId": {
+          "type": "string",
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "maxLength": 128
+        },
+        "chunkIndex": {
+          "type": "integer"
+        },
+        "entries": {
+          "type": "array",
+          "description": "Up to 400 serialized RawPickingWaveEntry maps."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "fileId",
+        "chunkIndex",
+        "entries",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserWorkspace" },
+      "description": "Private owner-scoped workspace document storing active filters and Gantt preferences."
+    },
+    "/users/{userId}/rp20Files/{fileId}": {
+      "schema": { "$ref": "#/entities/RP20FileMeta" },
+      "description": "Metadata for each RP20 Excel file uploaded by the user."
+    },
+    "/users/{userId}/rp20Files/{fileId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/RP20RecordChunk" },
+      "description": "Chunked RP20 task records belonging to an uploaded RP20 file."
+    },
+    "/users/{userId}/pickingFiles/{fileId}": {
+      "schema": { "$ref": "#/entities/PickingFileMeta" },
+      "description": "Metadata for each Picking schedule Excel file imported by the user."
+    },
+    "/users/{userId}/pickingFiles/{fileId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/PickingEntryChunk" },
+      "description": "Chunked Picking wave entries belonging to an imported Picking file."
+    }
+  }
+}

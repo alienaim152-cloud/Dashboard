@@ -56,6 +56,12 @@ interface ReplenishmentPickingGanttProps {
   pickingError: string | null;
   isPickingProcessing: boolean;
   pickingWarnings: string[];
+  selectedCategories?: TaskCategoryKey[];
+  onSelectedCategoriesChange?: (categories: TaskCategoryKey[]) => void;
+  selectedDateKey?: string;
+  onSelectedDateKeyChange?: (dateKey: string) => void;
+  statusFilter?: StatusFilter;
+  onStatusFilterChange?: (status: StatusFilter) => void;
   isModalWindow?: boolean;
   onCloseModalWindow?: () => void;
 }
@@ -149,15 +155,23 @@ export const ReplenishmentPickingGantt: React.FC<ReplenishmentPickingGanttProps>
   pickingError,
   isPickingProcessing,
   pickingWarnings,
+  selectedCategories: controlledSelectedCategories,
+  onSelectedCategoriesChange,
+  selectedDateKey: controlledSelectedDateKey,
+  onSelectedDateKeyChange,
+  statusFilter: controlledStatusFilter,
+  onStatusFilterChange,
   isModalWindow = false,
   onCloseModalWindow,
 }) => {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isDraggingOver, setIsDraggingOver] = useState(false);
-  const [selectedCategories, setSelectedCategories] = useState<TaskCategoryKey[]>([]);
-  const [selectedDateKey, setSelectedDateKey] = useState<string>('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [localSelectedCategories, setLocalSelectedCategories] = useState<
+    TaskCategoryKey[]
+  >([]);
+  const [localSelectedDateKey, setLocalSelectedDateKey] = useState<string>('all');
+  const [localStatusFilter, setLocalStatusFilter] = useState<StatusFilter>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [sortKey, setSortKey] = useState<GanttSortKey>('startTime');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
@@ -167,17 +181,53 @@ export const ReplenishmentPickingGantt: React.FC<ReplenishmentPickingGanttProps>
   const [isExporting, setIsExporting] = useState(false);
   const [showAllComparisonCards, setShowAllComparisonCards] = useState(false);
 
-  // Auto-reset filters when new Picking files are imported so imported data is immediately visible
-  const prevPickingSigRef = useRef<string>('');
+  const selectedCategories =
+    controlledSelectedCategories ?? localSelectedCategories;
+  const setSelectedCategories = (
+    updater:
+      | TaskCategoryKey[]
+      | ((prev: TaskCategoryKey[]) => TaskCategoryKey[])
+  ) => {
+    const next =
+      typeof updater === 'function' ? updater(selectedCategories) : updater;
+    if (onSelectedCategoriesChange) {
+      onSelectedCategoriesChange(next);
+    } else {
+      setLocalSelectedCategories(next);
+    }
+  };
+
+  const selectedDateKey = controlledSelectedDateKey ?? localSelectedDateKey;
+  const setSelectedDateKey = (next: string) => {
+    if (onSelectedDateKeyChange) {
+      onSelectedDateKeyChange(next);
+    } else {
+      setLocalSelectedDateKey(next);
+    }
+  };
+
+  const statusFilter = controlledStatusFilter ?? localStatusFilter;
+  const setStatusFilter = (next: StatusFilter) => {
+    if (onStatusFilterChange) {
+      onStatusFilterChange(next);
+    } else {
+      setLocalStatusFilter(next);
+    }
+  };
+
+  // Auto-reset filters only in uncontrolled mode when new Picking files are appended
+  const prevPickingCountRef = useRef<number>(pickingFiles.length);
   useEffect(() => {
-    const sig = pickingFiles.map((f) => f.id).join('|');
-    if (sig && sig !== prevPickingSigRef.current) {
-      setSelectedDateKey('all');
-      setStatusFilter('all');
+    if (
+      !onSelectedDateKeyChange &&
+      pickingFiles.length > prevPickingCountRef.current
+    ) {
+      setLocalSelectedDateKey('all');
+      setLocalStatusFilter('all');
       setSearchQuery('');
     }
-    prevPickingSigRef.current = sig;
-  }, [pickingFiles]);
+    prevPickingCountRef.current = pickingFiles.length;
+  }, [pickingFiles.length, onSelectedDateKeyChange]);
 
   // Task count per category for multi-select กลุ่มงาน buttons
   const categoryStats = useMemo(() => {

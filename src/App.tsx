@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Palette } from 'lucide-react';
+import { User, onAuthStateChanged, signInWithPopup, signOut } from 'firebase/auth';
 import {
   ColumnMapping,
   ParseResult,
@@ -35,6 +36,24 @@ import {
   savePresets,
   saveThemeConfig,
 } from './utils/themeConfig';
+import { auth, googleProvider } from './firebase';
+import {
+  GanttStatusFilterValue,
+  loadLocalWorkspaceCache,
+  saveLocalWorkspaceCache,
+} from './utils/localIdbCache';
+import {
+  WorkspacePreferencesPayload,
+  deletePickingFileFromFirestore,
+  deleteRP20FileFromFirestore,
+  ensureUserWorkspaceDoc,
+  fetchPickingFileEntriesFromFirestore,
+  fetchRP20FileRecordsFromFirestore,
+  saveWorkspacePrefsToFirestore,
+  subscribeWorkspaceRealtime,
+  uploadPickingFileToFirestore,
+  uploadRP20FileToFirestore,
+} from './utils/firestoreSync';
 import { NavSection, TopBar } from './components/TopBar';
 import { UploadDropzone } from './components/UploadDropzone';
 import { ColumnMappingModal } from './components/ColumnMappingModal';
@@ -86,15 +105,424 @@ export default function App() {
     year: number;
     month: number;
   } | null>(null);
+  const [ganttSelectedCategories, setGanttSelectedCategories] = useState<
+    TaskCategoryKey[]
+  >([]);
+  const [ganttSelectedDateKey, setGanttSelectedDateKey] = useState<string>('all');
+  const [ganttStatusFilter, setGanttStatusFilter] =
+    useState<GanttStatusFilterValue>('all');
   const [isPickingProcessing, setIsPickingProcessing] = useState(false);
   const [pickingError, setPickingError] = useState<string | null>(null);
   const [pickingWarnings, setPickingWarnings] = useState<string[]>([]);
   const [isGanttModalOpen, setIsGanttModalOpen] = useState(false);
 
+  // Persistence & Auth state
+  const [isLocalHydrated, setIsLocalHydrated] = useState(false);
+  const [authReady, setAuthReady] = useState(false);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isAuthBusy, setIsAuthBusy] = useState(false);
+  const [fatalFirestoreError, setFatalFirestoreError] = useState<Error | null>(null);
+
+  if (fatalFirestoreError) {
+    throw fatalFirestoreError;
+  }
+
+  // Live refs for safe async real-time sync without stale closures
+  const uploadedFilesRef = useRef(uploadedFiles);
+  uploadedFilesRef.current = uploadedFiles;
+  const recordsRef = useRef(records);
+  recordsRef.current = records;
+  const pickingFilesRef = useRef(pickingFiles);
+  pickingFilesRef.current = pickingFiles;
+  const rawPickingEntriesRef = useRef(rawPickingEntries);
+  rawPickingEntriesRef.current = rawPickingEntries;
+
+  const currentPrefs: WorkspacePreferencesPayload = useMemo(
+    () => ({
+      filters,
+      pickingYearMonthOverride,
+      ganttSelectedCategories,
+      ganttSelectedDateKey,
+      ganttStatusFilter,
+      activeSection,
+    }),
+    [
+      filters,
+      pickingYearMonthOverride,
+      ganttSelectedCategories,
+      ganttSelectedDateKey,
+      ganttStatusFilter,
+      activeSection,
+    ]
+  );
+  const currentPrefsRef = useRef(currentPrefs);
+  currentPrefsRef.current = currentPrefs;
+
+  const isApplyingRemotePrefsRef = useRef(false);
+  const lastSyncedPrefsSigRef = useRef<string>('');
+  const inFlightRP20UploadsRef = useRef<Set<string>>(new Set());
+  const inFlightRP20FetchesRef = useRef<Set<string>>(new Set());
+  const inFlightPickingUploadsRef = useRef<Set<string>>(new Set());
+  const inFlightPickingFetchesRef = useRef<Set<string>>(new Set());
+
+  // 1. Apply and save theme config
   useEffect(() => {
     applyThemeToDocument(themeConfig);
     saveThemeConfig(themeConfig);
   }, [themeConfig]);
+
+  // 2. Restore previous local workspace state immediately on website open
+  useEffect(() => {
+    let active = true;
+    loadLocalWorkspaceCache().then((cached) => {
+      if (!active) return;
+      if (cached) {
+        if (cached.uploadedFiles.length > 0 && uploadedFilesRef.current.length === 0) {
+          setUploadedFiles(cached.uploadedFiles);
+          setRecords(cached.records);
+        }
+        if (cached.pickingFiles.length > 0 && pickingFilesRef.current.length === 0) {
+          setPickingFiles(cached.pickingFiles);
+          setRawPickingEntries(cached.rawPickingEntries);
+        }
+        if (cached.filters) setFilters(cached.filters);
+        if (cached.pickingYearMonthOverride !== undefined) {
+          setPickingYearMonthOverride(cached.pickingYearMonthOverride);
+        }
+        if (Array.isArray(cached.ganttSelectedCategories)) {
+          setGanttSelectedCategories(cached.ganttSelectedCategories);
+        }
+        if (cached.ganttSelectedDateKey) {
+          setGanttSelectedDateKey(cached.ganttSelectedDateKey);
+        }
+        if (cached.ganttStatusFilter) {
+          setGanttStatusFilter(cached.ganttStatusFilter);
+        }
+        if (cached.activeSection) {
+          setActiveSection(cached.activeSection);
+        }
+      }
+      setIsLocalHydrated(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 3. Save workspace changes to IndexedDB in real-time
+  useEffect(() => {
+    if (!isLocalHydrated) return;
+    const timer = window.setTimeout(() => {
+      void saveLocalWorkspaceCache({
+        uploadedFiles,
+        records,
+        pickingFiles,
+        rawPickingEntries,
+        filters,
+        pickingYearMonthOverride,
+        ganttSelectedCategories,
+        ganttSelectedDateKey,
+        ganttStatusFilter,
+        activeSection,
+        updatedAtMs: Date.now(),
+      });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [
+    isLocalHydrated,
+    uploadedFiles,
+    records,
+    pickingFiles,
+    rawPickingEntries,
+    filters,
+    pickingYearMonthOverride,
+    ganttSelectedCategories,
+    ganttSelectedDateKey,
+    ganttStatusFilter,
+    activeSection,
+  ]);
+
+  // 4. Listen to Firebase Authentication state
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (user) => {
+      setCurrentUser(user);
+      setAuthReady(true);
+    });
+    return unsub;
+  }, []);
+
+  // 5. Real-time Firestore cloud subscription when signed in
+  const uid = currentUser?.uid ?? null;
+  useEffect(() => {
+    if (!authReady || !currentUser || !uid || !isLocalHydrated) return;
+
+    let cancelled = false;
+    let unsubscribeSnapshot: (() => void) | null = null;
+    let rp20Bootstrapped = false;
+    let pickingBootstrapped = false;
+    let knownRemoteRP20Ids = new Set<string>();
+    let knownRemotePickingIds = new Set<string>();
+    let createdWorkspaceJustNow = false;
+
+    const startSync = async () => {
+      try {
+        createdWorkspaceJustNow = await ensureUserWorkspaceDoc(
+          currentUser,
+          currentPrefsRef.current
+        );
+        if (cancelled) return;
+        lastSyncedPrefsSigRef.current = JSON.stringify(currentPrefsRef.current);
+
+        unsubscribeSnapshot = subscribeWorkspaceRealtime(uid, {
+          onWorkspaceDoc: (remote) => {
+            if (!remote || cancelled) return;
+            if (createdWorkspaceJustNow) {
+              createdWorkspaceJustNow = false;
+              return;
+            }
+            const nextPrefs: WorkspacePreferencesPayload = {
+              filters: remote.filters || INITIAL_FILTERS,
+              pickingYearMonthOverride: remote.pickingYearMonthOverride ?? null,
+              ganttSelectedCategories: remote.ganttSelectedCategories || [],
+              ganttSelectedDateKey: remote.ganttSelectedDateKey || 'all',
+              ganttStatusFilter: remote.ganttStatusFilter || 'all',
+              activeSection: remote.activeSection || 'overview',
+            };
+            const remoteSig = JSON.stringify(nextPrefs);
+            if (remoteSig !== lastSyncedPrefsSigRef.current) {
+              isApplyingRemotePrefsRef.current = true;
+              lastSyncedPrefsSigRef.current = remoteSig;
+              setFilters(nextPrefs.filters);
+              setPickingYearMonthOverride(nextPrefs.pickingYearMonthOverride);
+              setGanttSelectedCategories(nextPrefs.ganttSelectedCategories);
+              setGanttSelectedDateKey(nextPrefs.ganttSelectedDateKey);
+              setGanttStatusFilter(nextPrefs.ganttStatusFilter);
+              setActiveSection(nextPrefs.activeSection);
+            }
+          },
+          onRP20FilesChange: (remoteFiles) => {
+            if (cancelled) return;
+            const remoteIds = new Set(remoteFiles.map((f) => f.id));
+
+            if (!rp20Bootstrapped) {
+              rp20Bootstrapped = true;
+              // Upload any pre-login local RP20 files not yet stored in Firestore
+              for (const localFile of uploadedFilesRef.current) {
+                if (
+                  !remoteIds.has(localFile.id) &&
+                  !inFlightRP20UploadsRef.current.has(localFile.id)
+                ) {
+                  inFlightRP20UploadsRef.current.add(localFile.id);
+                  const fileRecs = recordsRef.current.filter((r) =>
+                    r.id.startsWith(`${localFile.id}-`)
+                  );
+                  void uploadRP20FileToFirestore(uid, localFile, fileRecs)
+                    .catch((err) => {
+                      if (!cancelled) {
+                        setFatalFirestoreError(
+                          err instanceof Error ? err : new Error(String(err))
+                        );
+                      }
+                    })
+                    .finally(() => {
+                      inFlightRP20UploadsRef.current.delete(localFile.id);
+                    });
+                }
+              }
+            } else {
+              // Remove files deleted remotely from another tab/device
+              const deletedRemotely = Array.from(knownRemoteRP20Ids).filter(
+                (id) => !remoteIds.has(id)
+              );
+              if (deletedRemotely.length > 0) {
+                const delSet = new Set(deletedRemotely);
+                setUploadedFiles((prev) => prev.filter((f) => !delSet.has(f.id)));
+                setRecords((prev) =>
+                  prev.filter((r) => !deletedRemotely.some((fid) => r.id.startsWith(`${fid}-`)))
+                );
+              }
+            }
+
+            knownRemoteRP20Ids = remoteIds;
+
+            // Fetch chunks for any remote file missing from local state
+            const localIds = new Set(uploadedFilesRef.current.map((f) => f.id));
+            for (const rf of remoteFiles) {
+              if (!localIds.has(rf.id) && !inFlightRP20FetchesRef.current.has(rf.id)) {
+                inFlightRP20FetchesRef.current.add(rf.id);
+                void fetchRP20FileRecordsFromFirestore(uid, rf.id)
+                  .then((fetchedRecords) => {
+                    if (cancelled) return;
+                    setUploadedFiles((prev) =>
+                      prev.some((f) => f.id === rf.id) ? prev : [...prev, rf]
+                    );
+                    setRecords((prev) => {
+                      const existingFilePrefix = `${rf.id}-`;
+                      const filtered = prev.filter(
+                        (r) => !r.id.startsWith(existingFilePrefix)
+                      );
+                      return [...filtered, ...fetchedRecords];
+                    });
+                  })
+                  .catch((err) => {
+                    if (!cancelled) {
+                      setFatalFirestoreError(
+                        err instanceof Error ? err : new Error(String(err))
+                      );
+                    }
+                  })
+                  .finally(() => {
+                    inFlightRP20FetchesRef.current.delete(rf.id);
+                  });
+              }
+            }
+          },
+          onPickingFilesChange: (remoteFiles) => {
+            if (cancelled) return;
+            const remoteIds = new Set(remoteFiles.map((f) => f.id));
+
+            if (!pickingBootstrapped) {
+              pickingBootstrapped = true;
+              for (const localFile of pickingFilesRef.current) {
+                if (
+                  !remoteIds.has(localFile.id) &&
+                  !inFlightPickingUploadsRef.current.has(localFile.id)
+                ) {
+                  inFlightPickingUploadsRef.current.add(localFile.id);
+                  const fileEntries = rawPickingEntriesRef.current.filter(
+                    (e) => e.fileId === localFile.id
+                  );
+                  void uploadPickingFileToFirestore(uid, localFile, fileEntries)
+                    .catch((err) => {
+                      if (!cancelled) {
+                        setFatalFirestoreError(
+                          err instanceof Error ? err : new Error(String(err))
+                        );
+                      }
+                    })
+                    .finally(() => {
+                      inFlightPickingUploadsRef.current.delete(localFile.id);
+                    });
+                }
+              }
+            } else {
+              const deletedRemotely = Array.from(knownRemotePickingIds).filter(
+                (id) => !remoteIds.has(id)
+              );
+              if (deletedRemotely.length > 0) {
+                const delSet = new Set(deletedRemotely);
+                setPickingFiles((prev) => prev.filter((f) => !delSet.has(f.id)));
+                setRawPickingEntries((prev) =>
+                  prev.filter((e) => !delSet.has(e.fileId))
+                );
+              }
+            }
+
+            knownRemotePickingIds = remoteIds;
+
+            const localIds = new Set(pickingFilesRef.current.map((f) => f.id));
+            for (const rf of remoteFiles) {
+              if (
+                !localIds.has(rf.id) &&
+                !inFlightPickingFetchesRef.current.has(rf.id)
+              ) {
+                inFlightPickingFetchesRef.current.add(rf.id);
+                void fetchPickingFileEntriesFromFirestore(uid, rf.id)
+                  .then((fetchedEntries) => {
+                    if (cancelled) return;
+                    setPickingFiles((prev) =>
+                      prev.some((f) => f.id === rf.id) ? prev : [...prev, rf]
+                    );
+                    setRawPickingEntries((prev) => {
+                      const filtered = prev.filter((e) => e.fileId !== rf.id);
+                      return [...filtered, ...fetchedEntries];
+                    });
+                  })
+                  .catch((err) => {
+                    if (!cancelled) {
+                      setFatalFirestoreError(
+                        err instanceof Error ? err : new Error(String(err))
+                      );
+                    }
+                  })
+                  .finally(() => {
+                    inFlightPickingFetchesRef.current.delete(rf.id);
+                  });
+              }
+            }
+          },
+          onError: (err) => {
+            if (!cancelled) {
+              setFatalFirestoreError(err);
+            }
+          },
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setFatalFirestoreError(
+            err instanceof Error ? err : new Error(String(err))
+          );
+        }
+      }
+    };
+
+    void startSync();
+
+    return () => {
+      cancelled = true;
+      unsubscribeSnapshot?.();
+    };
+  }, [authReady, currentUser, uid, isLocalHydrated]);
+
+  // 6. Debounced real-time sync of workspace filters & Gantt prefs to Firestore
+  useEffect(() => {
+    if (!authReady || !currentUser || !isLocalHydrated) return;
+
+    if (isApplyingRemotePrefsRef.current) {
+      isApplyingRemotePrefsRef.current = false;
+      return;
+    }
+
+    const sig = JSON.stringify(currentPrefs);
+    if (sig === lastSyncedPrefsSigRef.current) {
+      return;
+    }
+
+    const timer = window.setTimeout(() => {
+      lastSyncedPrefsSigRef.current = sig;
+      void saveWorkspacePrefsToFirestore(currentUser, currentPrefs).catch((err) => {
+        setFatalFirestoreError(
+          err instanceof Error ? err : new Error(String(err))
+        );
+      });
+    }, 1000);
+
+    return () => window.clearTimeout(timer);
+  }, [authReady, currentUser, isLocalHydrated, currentPrefs]);
+
+  const handleSignIn = async () => {
+    setIsAuthBusy(true);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err) {
+      const code =
+        typeof err === 'object' && err && 'code' in err
+          ? String((err as { code?: string }).code)
+          : '';
+      if (
+        code !== 'auth/popup-closed-by-user' &&
+        code !== 'auth/cancelled-popup-request'
+      ) {
+        setErrorMessage('ไม่สามารถเข้าสู่ระบบ Google ได้ กรุณาลองใหม่อีกครั้ง');
+      }
+    } finally {
+      setIsAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+  };
 
   const handleSavePreset = (name: string) => {
     const newPreset: SavedUIPreset = {
@@ -147,6 +575,48 @@ export default function App() {
   const applyParseResult = (result: ParseResult) => {
     setUploadedFiles((prev) => [...prev, result.fileInfo]);
     setRecords((prev) => [...prev, ...result.records]);
+
+    if (currentUser && !inFlightRP20UploadsRef.current.has(result.fileInfo.id)) {
+      const fileId = result.fileInfo.id;
+      inFlightRP20UploadsRef.current.add(fileId);
+      void uploadRP20FileToFirestore(
+        currentUser.uid,
+        result.fileInfo,
+        result.records
+      )
+        .catch((err) => {
+          setFatalFirestoreError(
+            err instanceof Error ? err : new Error(String(err))
+          );
+        })
+        .finally(() => {
+          inFlightRP20UploadsRef.current.delete(fileId);
+        });
+    }
+  };
+
+  const syncNewPickingFile = (
+    fileInfo: PickingFileInfo,
+    entries: RawPickingWaveEntry[]
+  ) => {
+    setPickingFiles((prev) => [...prev, fileInfo]);
+    setRawPickingEntries((prev) => [...prev, ...entries]);
+    setGanttSelectedDateKey('all');
+    setGanttStatusFilter('all');
+
+    if (currentUser && !inFlightPickingUploadsRef.current.has(fileInfo.id)) {
+      const fileId = fileInfo.id;
+      inFlightPickingUploadsRef.current.add(fileId);
+      void uploadPickingFileToFirestore(currentUser.uid, fileInfo, entries)
+        .catch((err) => {
+          setFatalFirestoreError(
+            err instanceof Error ? err : new Error(String(err))
+          );
+        })
+        .finally(() => {
+          inFlightPickingUploadsRef.current.delete(fileId);
+        });
+    }
   };
 
   const handleFilesSelected = async (files: File[]) => {
@@ -163,8 +633,7 @@ export default function App() {
           // Check if the uploaded file is actually a Picking schedule file (Wave.No, Start, End, DATA/TASK)
           const pickRes = await parsePickingExcelFile(file);
           if (pickRes.entries.length > 0) {
-            setPickingFiles((prev) => [...prev, pickRes.fileInfo]);
-            setRawPickingEntries((prev) => [...prev, ...pickRes.entries]);
+            syncNewPickingFile(pickRes.fileInfo, pickRes.entries);
             if (pickRes.fileInfo.detectedYearMonth) {
               setPickingYearMonthOverride(null);
             }
@@ -263,13 +732,32 @@ export default function App() {
   const handleRemoveFile = (fileId: string) => {
     setUploadedFiles((prev) => prev.filter((f) => f.id !== fileId));
     setRecords((prev) => prev.filter((r) => !r.id.startsWith(`${fileId}-`)));
+
+    if (currentUser) {
+      void deleteRP20FileFromFirestore(currentUser.uid, fileId).catch((err) => {
+        setFatalFirestoreError(
+          err instanceof Error ? err : new Error(String(err))
+        );
+      });
+    }
   };
 
   const handleClearAll = () => {
+    const prevIds = uploadedFiles.map((f) => f.id);
     setRecords([]);
     setUploadedFiles([]);
     setFilters(INITIAL_FILTERS);
     setErrorMessage(null);
+
+    if (currentUser && prevIds.length > 0) {
+      void Promise.all(
+        prevIds.map((id) => deleteRP20FileFromFirestore(currentUser.uid, id))
+      ).catch((err) => {
+        setFatalFirestoreError(
+          err instanceof Error ? err : new Error(String(err))
+        );
+      });
+    }
   };
 
   const handlePickingFilesSelected = async (files: File[]) => {
@@ -285,8 +773,7 @@ export default function App() {
             `${file.name}: ไม่พบคอลัมน์ Wave.No / Start / End ในไฟล์`
           );
         } else {
-          setPickingFiles((prev) => [...prev, res.fileInfo]);
-          setRawPickingEntries((prev) => [...prev, ...res.entries]);
+          syncNewPickingFile(res.fileInfo, res.entries);
           if (res.fileInfo.detectedYearMonth) {
             setPickingYearMonthOverride(null);
           }
@@ -310,14 +797,35 @@ export default function App() {
   const handleRemovePickingFile = (fileId: string) => {
     setPickingFiles((prev) => prev.filter((f) => f.id !== fileId));
     setRawPickingEntries((prev) => prev.filter((e) => e.fileId !== fileId));
+
+    if (currentUser) {
+      void deletePickingFileFromFirestore(currentUser.uid, fileId).catch((err) => {
+        setFatalFirestoreError(
+          err instanceof Error ? err : new Error(String(err))
+        );
+      });
+    }
   };
 
   const handleClearPickingFiles = () => {
+    const prevIds = pickingFiles.map((f) => f.id);
     setPickingFiles([]);
     setRawPickingEntries([]);
     setPickingYearMonthOverride(null);
+    setGanttSelectedDateKey('all');
+    setGanttStatusFilter('all');
     setPickingError(null);
     setPickingWarnings([]);
+
+    if (currentUser && prevIds.length > 0) {
+      void Promise.all(
+        prevIds.map((id) => deletePickingFileFromFirestore(currentUser.uid, id))
+      ).catch((err) => {
+        setFatalFirestoreError(
+          err instanceof Error ? err : new Error(String(err))
+        );
+      });
+    }
   };
 
   // Unique dropdown options computed from all uploaded Complete records
@@ -618,6 +1126,12 @@ export default function App() {
               pickingError={pickingError}
               isPickingProcessing={isPickingProcessing}
               pickingWarnings={pickingWarnings}
+              selectedCategories={ganttSelectedCategories}
+              onSelectedCategoriesChange={setGanttSelectedCategories}
+              selectedDateKey={ganttSelectedDateKey}
+              onSelectedDateKeyChange={setGanttSelectedDateKey}
+              statusFilter={ganttStatusFilter}
+              onStatusFilterChange={setGanttStatusFilter}
             />
           </div>
         );
@@ -691,6 +1205,15 @@ export default function App() {
   const containerMaxClass =
     themeConfig.containerWidth === 'full' ? 'max-w-full' : 'max-w-[1440px]';
 
+  const accountUser = currentUser
+    ? {
+        uid: currentUser.uid,
+        displayName: currentUser.displayName,
+        email: currentUser.email,
+        photoURL: currentUser.photoURL,
+      }
+    : null;
+
   return (
     <div className="min-h-screen flex flex-col">
       <TopBar
@@ -699,6 +1222,11 @@ export default function App() {
         onOpenUpload={() => setIsUploadModalOpen(true)}
         hasData={hasData}
         containerWidth={themeConfig.containerWidth}
+        authReady={authReady}
+        user={accountUser}
+        onSignIn={handleSignIn}
+        onSignOut={handleSignOut}
+        isAuthBusy={isAuthBusy}
       />
 
       <main
@@ -824,6 +1352,12 @@ export default function App() {
           pickingError={pickingError}
           isPickingProcessing={isPickingProcessing}
           pickingWarnings={pickingWarnings}
+          selectedCategories={ganttSelectedCategories}
+          onSelectedCategoriesChange={setGanttSelectedCategories}
+          selectedDateKey={ganttSelectedDateKey}
+          onSelectedDateKeyChange={setGanttSelectedDateKey}
+          statusFilter={ganttStatusFilter}
+          onStatusFilterChange={setGanttStatusFilter}
         />
       )}
     </div>

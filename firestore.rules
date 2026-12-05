@@ -1,0 +1,363 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidFilters(f) {
+      return f is map
+        && f.keys().hasAll(['dateKey', 'user', 'userSearch', 'taskDescription', 'categories', 'waveNo', 'shift'])
+        && f.keys().hasOnly(['dateKey', 'user', 'userSearch', 'taskDescription', 'categories', 'waveNo', 'shift'])
+        && f.dateKey is string && f.dateKey.size() <= 32
+        && f.user is string && f.user.size() <= 160
+        && f.userSearch is string && f.userSearch.size() <= 160
+        && f.taskDescription is string && f.taskDescription.size() <= 240
+        && f.categories is list && f.categories.size() <= 10
+        && (f.categories.size() == 0 || f.categories[0] is string)
+        && f.waveNo is string && f.waveNo.size() <= 120
+        && f.shift in ['all', 'day', 'night'];
+    }
+
+    function isValidYearMonthOverride(ym) {
+      return ym == null || (
+        ym is map
+        && ym.keys().hasAll(['year', 'month'])
+        && ym.keys().hasOnly(['year', 'month'])
+        && ym.year is int && ym.year >= 2000 && ym.year <= 2100
+        && ym.month is int && ym.month >= 1 && ym.month <= 12
+      );
+    }
+
+    function isValidUserWorkspace(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'filters',
+          'ganttSelectedCategories',
+          'ganttSelectedDateKey',
+          'ganttStatusFilter',
+          'activeSection',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'filters',
+          'pickingYearMonthOverride',
+          'ganttSelectedCategories',
+          'ganttSelectedDateKey',
+          'ganttStatusFilter',
+          'activeSection',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 200))
+        && isValidFilters(data.filters)
+        && (!('pickingYearMonthOverride' in data) || isValidYearMonthOverride(data.pickingYearMonthOverride))
+        && data.ganttSelectedCategories is list
+        && data.ganttSelectedCategories.size() <= 10
+        && (data.ganttSelectedCategories.size() == 0 || data.ganttSelectedCategories[0] is string)
+        && data.ganttSelectedDateKey is string && data.ganttSelectedDateKey.size() <= 32
+        && data.ganttStatusFilter in ['all', 'bottlenecks', 'matched', 'unmatched']
+        && data.activeSection in ['overview', 'charts', 'matrix', 'waves', 'gantt', 'categories']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRP20FileMeta(data, userId, fileId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileId',
+          'name',
+          'size',
+          'totalRows',
+          'completeRows',
+          'skippedInvalidDate',
+          'uploadedAtMs',
+          'chunkCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'fileId',
+          'name',
+          'size',
+          'totalRows',
+          'completeRows',
+          'skippedInvalidDate',
+          'uploadedAtMs',
+          'chunkCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.fileId is string && data.fileId == fileId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 260
+        && data.size is int && data.size >= 0
+        && data.totalRows is int && data.totalRows >= 0
+        && data.completeRows is int && data.completeRows >= 0
+        && data.skippedInvalidDate is int && data.skippedInvalidDate >= 0
+        && data.uploadedAtMs is int && data.uploadedAtMs > 0
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRP20RecordChunk(data, userId, fileId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileId',
+          'chunkIndex',
+          'records',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'fileId',
+          'chunkIndex',
+          'records',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.fileId is string && data.fileId == fileId
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 500
+        && data.records is list && data.records.size() <= 400
+        && (data.records.size() == 0 || data.records[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPickingFileMeta(data, userId, fileId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileId',
+          'name',
+          'size',
+          'sheetCount',
+          'parsedSheets',
+          'waveCount',
+          'totalCases',
+          'hasDataDateCol',
+          'detectedDates',
+          'uploadedAtMs',
+          'chunkCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'fileId',
+          'name',
+          'size',
+          'sheetCount',
+          'parsedSheets',
+          'waveCount',
+          'totalCases',
+          'hasDataDateCol',
+          'detectedDates',
+          'detectedYear',
+          'detectedMonth',
+          'uploadedAtMs',
+          'chunkCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.fileId is string && data.fileId == fileId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 260
+        && data.size is int && data.size >= 0
+        && data.sheetCount is int && data.sheetCount >= 0 && data.sheetCount <= 200
+        && data.parsedSheets is list && data.parsedSheets.size() <= 200
+        && (data.parsedSheets.size() == 0 || data.parsedSheets[0] is string)
+        && data.waveCount is int && data.waveCount >= 0
+        && data.totalCases is number && data.totalCases >= 0
+        && data.hasDataDateCol is bool
+        && data.detectedDates is list && data.detectedDates.size() <= 400
+        && (data.detectedDates.size() == 0 || data.detectedDates[0] is string)
+        && (!('detectedYear' in data) || data.detectedYear == null || (data.detectedYear is int && data.detectedYear >= 2000 && data.detectedYear <= 2100))
+        && (!('detectedMonth' in data) || data.detectedMonth == null || (data.detectedMonth is int && data.detectedMonth >= 1 && data.detectedMonth <= 12))
+        && data.uploadedAtMs is int && data.uploadedAtMs > 0
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPickingEntryChunk(data, userId, fileId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'fileId',
+          'chunkIndex',
+          'entries',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'fileId',
+          'chunkIndex',
+          'entries',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string && data.ownerId == userId
+        && data.fileId is string && data.fileId == fileId
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex < 500
+        && data.entries is list && data.entries.size() <= 400
+        && (data.entries.size() == 0 || data.entries[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Owner Workspace Document (PII strictly owner-only get; no list)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUserWorkspace(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'email',
+          'filters',
+          'pickingYearMonthOverride',
+          'ganttSelectedCategories',
+          'ganttSelectedDateKey',
+          'ganttStatusFilter',
+          'activeSection',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // RP20 Files Subcollection
+      match /rp20Files/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && isValidRP20FileMeta(incoming(), userId, fileId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && isValidRP20FileMeta(incoming(), userId, fileId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().fileId == existing().fileId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['chunkCount', 'updatedAt']);
+        allow delete: if isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(fileId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidRP20RecordChunk(incoming(), userId, fileId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && getAfter(/databases/$(database)/documents/users/$(userId)/rp20Files/$(fileId)).data.ownerId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(userId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+
+      // Picking Excel Files Subcollection
+      match /pickingFiles/{fileId} {
+        allow get: if isValidId(userId) && isValidId(fileId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && isValidPickingFileMeta(incoming(), userId, fileId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/users/$(userId));
+        allow update: if isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && isValidPickingFileMeta(incoming(), userId, fileId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().fileId == existing().fileId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['chunkCount', 'updatedAt']);
+        allow delete: if isValidId(userId)
+          && isValidId(fileId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        match /chunks/{chunkId} {
+          allow get: if isValidId(userId) && isValidId(fileId) && isValidId(chunkId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidPickingEntryChunk(incoming(), userId, fileId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && getAfter(/databases/$(database)/documents/users/$(userId)/pickingFiles/$(fileId)).data.ownerId == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(userId)
+            && isValidId(fileId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+    }
+  }
+}
